@@ -1,0 +1,16 @@
+# Virtualenv
+venv/
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# MediaPipe model (7.5 MB binary — download it, see README)
+hand_landmarker.task
+
+# Sample packs — third-party commercial audio, ~890 MB. Not redistributable.
+# See README for the expected layout.
+wetransfer_*/
+*.wav
+*.wav.asd
