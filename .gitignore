@@ -9,8 +9,12 @@ __pycache__/
 # MediaPipe model (7.5 MB binary — download it, see README)
 hand_landmarker.task
 
-# Sample packs — third-party commercial audio, ~890 MB. Not redistributable.
-# See README for the expected layout.
+# Raw sample packs — multi-hundred-MB third-party archives. Run
+# tools/import_pack.py to extract the loops you need into samples/ instead.
 wetransfer_*/
-*.wav
 *.wav.asd
+
+# Stray WAVs stay ignored so a dropped-in raw pack cannot be committed by
+# accident; the curated demo kits under samples/ are tracked deliberately.
+*.wav
+!samples/**/*.wav

@@ -1,63 +1,60 @@
 """
-Load WAV sample loops from the G-HOUSE2025 pack.
+Load WAV loop kits from the repo's `samples/` directory.
 
-Discovers matching loop sets (kick, hat, clap, perc, bass, synth, vocal)
-and loads them as numpy arrays ready for playback.
+Layout — one directory per kit, one file per layer:
+
+    samples/
+    ├── baloe/
+    │   ├── kick.wav   hat.wav    clap.wav   perc.wav     <- left hand
+    │   └── bass.wav   synth.wav  vocal.wav               <- right hand
+    └── <your_kit>/
+        └── ...
+
+Any subdirectory of `samples/` holding at least one recognized layer filename
+becomes a selectable kit, so dropping in another pack needs no code changes —
+only those seven names. Missing layers are simply unavailable and the finger
+mapped to them does nothing (`vladi` ships without a synth loop, for example).
+
+Raw commercial packs group by instrument and bury the kit name in the filename;
+`tools/import_pack.py` converts that shape into the layout above.
 """
 
 import os
-import re
 import wave
 
 import numpy as np
 
 SAMPLE_RATE = 44100
 
-PACK_DIR = os.path.join(
+SAMPLES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "wetransfer_untitled-transfer_2026-03-11_1347",
-    "G-HOUSE2025",
-    "Loops",
+    "samples",
 )
 
-# Layer folders and their name patterns
-LAYER_DIRS = {
-    "kick":  "Drum_Loops/Kick_Loops",
-    "hat":   "Drum_Loops/Hat_Loops",
-    "clap":  "Drum_Loops/Clap_Loops",
-    "perc":  "Perc_Loops",
-    "bass":  "Bass_Loops",
-    "synth": "Synth_Loops",
-    "vocal": "Vocal_Chop_Loops",
-}
-
-# Layer order for left hand (drums) and right hand (melody)
+# Layer order per hand — index, middle, ring, pinky
 LEFT_LAYERS = ["kick", "hat", "clap", "perc"]
 RIGHT_LAYERS = ["bass", "synth", "vocal"]
+ALL_LAYERS = LEFT_LAYERS + RIGHT_LAYERS
 
 
 def _load_wav_mono(path):
-    """Load a WAV file (16-bit or 24-bit) and return a mono float32 array."""
+    """Load a 16/24/32-bit WAV and return (mono float32 array, sample rate)."""
     with wave.open(path, "r") as w:
         raw = w.readframes(w.getnframes())
         channels = w.getnchannels()
         sampwidth = w.getsampwidth()
+        rate = w.getframerate()
 
     if sampwidth == 2:
-        # 16-bit
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     elif sampwidth == 3:
-        # 24-bit — pad each 3-byte sample to 4 bytes, then read as int32
-        n_samples = len(raw) // 3
-        padded = bytearray(n_samples * 4)
-        for i in range(n_samples):
-            offset = i * 3
-            padded[i * 4 + 1] = raw[offset]
-            padded[i * 4 + 2] = raw[offset + 1]
-            padded[i * 4 + 3] = raw[offset + 2]
-        data = np.frombuffer(bytes(padded), dtype=np.int32).astype(np.float32) / 2147483648.0
+        # 24-bit: pack each 3-byte sample into the high bytes of an int32,
+        # which scales by 256 and is undone by the /2**31 below.
+        n = len(raw) // 3
+        buf = np.zeros((n, 4), dtype=np.uint8)
+        buf[:, 1:] = np.frombuffer(raw[: n * 3], dtype=np.uint8).reshape(n, 3)
+        data = buf.view(np.int32).ravel().astype(np.float32) / 2147483648.0
     elif sampwidth == 4:
-        # 32-bit int
         data = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
     else:
         raise ValueError(f"Unsupported sample width: {sampwidth}")
@@ -66,66 +63,29 @@ def _load_wav_mono(path):
         n = len(data) - len(data) % 2
         data = (data[:n:2] + data[1:n:2]) * 0.5
 
-    return data
-
-
-def _extract_descriptor(filename):
-    """Extract the descriptor name from a loop filename."""
-    stem = filename.replace(".wav", "")
-    parts = stem.split("_")
-    try:
-        loop_idx = max(i for i, p in enumerate(parts) if p == "loop")
-        desc = parts[loop_idx + 1:]
-        # Strip key suffix (e.g. Cm, Eb, G)
-        if desc and re.match(r"^[A-G][b#]?m?$", desc[-1]):
-            desc = desc[:-1]
-        return "_".join(desc)
-    except ValueError:
-        return None
+    return data, rate
 
 
 def discover_kits():
-    """Find all loop sets that have at least kick + hat + one melodic layer.
+    """Find every kit under samples/.
 
     Returns a dict: {kit_name: {layer_name: filepath, ...}, ...}
     """
-    # Index all files by (layer, descriptor)
-    index = {}  # descriptor -> {layer: filepath}
+    if not os.path.isdir(SAMPLES_DIR):
+        return {}
 
-    for layer, subdir in LAYER_DIRS.items():
-        folder = os.path.join(PACK_DIR, subdir)
-        if not os.path.isdir(folder):
-            continue
-        for f in sorted(os.listdir(folder)):
-            if not f.endswith(".wav"):
-                continue
-            desc = _extract_descriptor(f)
-            if not desc:
-                continue
-            if desc not in index:
-                index[desc] = {}
-            index[desc][layer] = os.path.join(folder, f)
-
-    # Filter to kits with at least kick + hat + one melody layer
     kits = {}
-    for desc, layers in index.items():
-        has_drums = "kick" in layers and "hat" in layers
-        has_melody = any(l in layers for l in RIGHT_LAYERS)
-        if has_drums and has_melody:
-            kits[desc] = layers
-
-    # Pair kits that lack a vocal layer with available vocal chops
-    vocal_pool = [
-        desc for desc, layers in index.items()
-        if "vocal" in layers and desc not in kits
-    ]
-    vi = 0
-    for kit_name, layers in kits.items():
-        if "vocal" not in layers and vocal_pool:
-            donor = vocal_pool[vi % len(vocal_pool)]
-            layers["vocal"] = index[donor]["vocal"]
-            vi += 1
-
+    for entry in sorted(os.listdir(SAMPLES_DIR)):
+        kit_dir = os.path.join(SAMPLES_DIR, entry)
+        if not os.path.isdir(kit_dir):
+            continue
+        layers = {
+            layer: os.path.join(kit_dir, f"{layer}.wav")
+            for layer in ALL_LAYERS
+            if os.path.isfile(os.path.join(kit_dir, f"{layer}.wav"))
+        }
+        if layers:
+            kits[entry] = layers
     return kits
 
 
@@ -139,6 +99,22 @@ def load_kit(kit_layers):
         {layer_name: np.ndarray(float32), ...}
     """
     loaded = {}
+    lengths = {}
     for layer, path in kit_layers.items():
-        loaded[layer] = _load_wav_mono(path)
+        data, rate = _load_wav_mono(path)
+        if rate != SAMPLE_RATE:
+            # The output stream is fixed at SAMPLE_RATE, so a mismatched file
+            # plays back at the wrong speed and pitch.
+            print(f"  WARNING: {layer}.wav is {rate} Hz, expected {SAMPLE_RATE} Hz "
+                  f"— it will play back off-speed")
+        loaded[layer] = data
+        lengths[layer] = len(data)
+
+    # Layers are mixed against a single shared play position, so unequal
+    # lengths drift out of phase instead of staying locked.
+    if len(set(lengths.values())) > 1:
+        odd = sorted(lengths.items(), key=lambda kv: kv[1])
+        detail = ", ".join(f"{l}={n / SAMPLE_RATE:.3f}s" for l, n in odd)
+        print(f"  NOTE: layer lengths differ ({detail}) — they will drift apart")
+
     return loaded
